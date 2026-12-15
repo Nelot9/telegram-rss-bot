@@ -1,2 +1,3 @@
 # Одна RSS-лента на строку. Строки с # игнорируются.
 https://example.com/rss
+https://www.theverge.com/rss
