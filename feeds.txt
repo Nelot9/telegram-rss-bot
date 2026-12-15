@@ -1,3 +1,11 @@
 # Одна RSS-лента на строку. Строки с # игнорируются.
-https://example.com/rss
+
+# Мировые новости
+https://feeds.bbci.co.uk/news/world/rss.xml
+https://www.theguardian.com/world/rss
+https://www.aljazeera.com/xml/rss/all.xml
+https://www.france24.com/en/rss
+https://rss.dw.com/rdf/rss-en-top
+
+# Технологии
 https://www.theverge.com/rss/index.xml
