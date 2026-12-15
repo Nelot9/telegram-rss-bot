@@ -1,0 +1,130 @@
+"""Telegram-бот без нейросети для GitHub Actions: один проход по RSS, посты в канал, выход."""
+import html
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+
+import feedparser
+import requests
+
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+CHANNEL_ID = os.environ["CHANNEL_ID"]  # например @my_channel
+MAX_POSTS_PER_RUN = int(os.getenv("MAX_POSTS_PER_RUN", "3"))
+DESCRIPTION_LIMIT = int(os.getenv("DESCRIPTION_LIMIT", "400"))
+SEEN_FILE = Path("seen.json")
+FEEDS_FILE = Path("feeds.txt")
+MAX_SEEN = 2000
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("rss-bot")
+
+
+def load_feeds() -> list[str]:
+    lines = FEEDS_FILE.read_text(encoding="utf-8").splitlines()
+    return [l.strip() for l in lines if l.strip() and not l.strip().startswith("#")]
+
+
+def load_seen() -> list[str] | None:
+    if not SEEN_FILE.exists():
+        return None
+    return json.loads(SEEN_FILE.read_text(encoding="utf-8"))
+
+
+def save_seen(seen: list[str]) -> None:
+    SEEN_FILE.write_text(json.dumps(seen[-MAX_SEEN:], ensure_ascii=False, indent=0), encoding="utf-8")
+
+
+def clean(text: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+
+
+def shorten(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    # обрезаем по последнему завершённому предложению, а если его нет — по слову
+    m = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    if m > limit * 0.5:
+        return cut[: m + 1]
+    return cut.rsplit(" ", 1)[0].rstrip(",;:—- ") + "…"
+
+
+def entry_key(entry) -> str:
+    return entry.get("id") or entry.get("link") or entry.get("title", "")
+
+
+def build_post(entry) -> str:
+    title = clean(entry.get("title", ""))
+    desc = shorten(clean(entry.get("summary") or entry.get("description") or ""), DESCRIPTION_LIMIT)
+    if desc.lower().startswith(title.lower()):  # описание часто начинается с заголовка
+        desc = desc[len(title):].lstrip(" .:—-")
+    body = f"<b>{html.escape(title)}</b>"
+    if desc:
+        body += "\n\n" + html.escape(desc)
+    link = entry.get("link", "")
+    if link:
+        body += f'\n\n<a href="{html.escape(link, quote=True)}">Читать полностью</a>'
+    return body[:4096]
+
+
+def publish(body: str) -> None:
+    r = requests.post(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+        json={"chat_id": CHANNEL_ID, "text": body, "parse_mode": "HTML"},
+        timeout=30,
+    )
+    r.raise_for_status()
+
+
+def fetch_entries(feeds: list[str]) -> list:
+    entries = []
+    for url in feeds:
+        feed = feedparser.parse(url)
+        if feed.bozo and not feed.entries:
+            log.warning("Не удалось прочитать ленту: %s", url)
+            continue
+        entries.extend(feed.entries)
+    entries.sort(key=lambda e: e.get("published_parsed") or time.gmtime(0))
+    return entries
+
+
+def main() -> None:
+    feeds = load_feeds()
+    entries = fetch_entries(feeds)
+    seen = load_seen()
+
+    if seen is None:
+        # Первый запуск: запоминаем текущие новости, чтобы не завалить канал
+        save_seen([entry_key(e) for e in entries])
+        log.info("Первый запуск: пропущено %d новостей, жду свежие.", len(entries))
+        return
+
+    seen_set = set(seen)
+    posted = 0
+    try:
+        for e in entries:
+            if posted >= MAX_POSTS_PER_RUN:
+                break
+            key = entry_key(e)
+            if key in seen_set:
+                continue
+            try:
+                publish(build_post(e))
+                seen.append(key)
+                seen_set.add(key)
+                posted += 1
+                log.info("Опубликовано: %s", e.get("title"))
+                time.sleep(3)
+            except Exception:
+                log.exception("Ошибка при обработке: %s", e.get("title"))
+    finally:
+        save_seen(seen)
+    log.info("Готово, опубликовано: %d", posted)
+
+
+if __name__ == "__main__":
+    main()
