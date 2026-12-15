@@ -1,11 +1,13 @@
 # Одна RSS-лента на строку. Строки с # игнорируются.
 
-# Мировые новости
-https://feeds.bbci.co.uk/news/world/rss.xml
-https://www.theguardian.com/world/rss
-https://www.aljazeera.com/xml/rss/all.xml
-https://www.france24.com/en/rss
-https://rss.dw.com/rdf/rss-en-top
+# Мировые новости на русском
+https://feeds.bbci.co.uk/russian/rss.xml
+https://rss.dw.com/rdf/rss-ru-top
 
-# Технологии
+# Можно включить, убрав # (много материалов, очередь будет расти быстро)
+# https://tass.ru/rss/v2.xml
+# https://ria.ru/export/rss2/archive/index.xml
+# https://www.kommersant.ru/RSS/news.xml
+
+# Технологии (на английском)
 https://www.theverge.com/rss/index.xml
