@@ -32,6 +32,7 @@ jobs:
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
 
       - name: Save state
+        if: always()
         run: |
           git config user.name "rss-bot"
           git config user.email "rss-bot@users.noreply.github.com"
