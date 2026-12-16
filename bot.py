@@ -1,7 +1,7 @@
-"""Telegram-бот для GitHub Actions: RSS -> Gemini переписывает в заданном стиле -> канал.
+"""Telegram-бот для GitHub Actions: RSS -> бесплатная нейросеть (OpenRouter) переписывает в заданном стиле -> канал.
 
-Если ключ GEMINI_API_KEY не задан или Gemini не ответил, пост публикуется без переписывания
-(заголовок + краткое описание из ленты + ссылка).
+Если ключ OPENROUTER_API_KEY не задан или нейросеть не ответила (например, кончился суточный лимит),
+пост публикуется без переписывания: заголовок + краткое описание из ленты + ссылка.
 """
 import html
 import json
@@ -18,8 +18,9 @@ from openai import OpenAI
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]  # например @my_channel
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-MODEL = os.getenv("MODEL", "gemini-3.5-flash-lite")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+# openrouter/free сам выбирает одну из доступных бесплатных моделей; можно указать конкретную, например "xxx:free"
+MODEL = os.getenv("MODEL", "openrouter/free")
 MAX_POSTS_PER_RUN = int(os.getenv("MAX_POSTS_PER_RUN", "3"))
 DESCRIPTION_LIMIT = int(os.getenv("DESCRIPTION_LIMIT", "400"))
 SEEN_FILE = Path("seen.json")
@@ -32,15 +33,16 @@ DEFAULT_STYLE = "Нейтральный стиль новостного аген
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("rss-bot")
 
-# Gemini через OpenAI-совместимый интерфейс
+# OpenRouter через OpenAI-совместимый интерфейс
 llm = (
     OpenAI(
-        api_key=GEMINI_API_KEY,
-        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        api_key=OPENROUTER_API_KEY,
+        base_url="https://openrouter.ai/api/v1",
+        default_headers={"X-Title": "Telegram RSS bot"},
         timeout=90,
         max_retries=1,
     )
-    if GEMINI_API_KEY
+    if OPENROUTER_API_KEY
     else None
 )
 
@@ -96,7 +98,7 @@ def system_prompt() -> str:
 
 
 def rewrite(title: str, summary: str) -> str | None:
-    """Переписывает новость через Gemini. Возвращает None, если не получилось."""
+    """Переписывает новость через нейросеть. Возвращает None, если не получилось."""
     if llm is None:
         return None
     try:
@@ -109,9 +111,10 @@ def rewrite(title: str, summary: str) -> str | None:
             max_tokens=2000,
         )
         text = (resp.choices[0].message.content or "").strip()
+        log.info("Ответила модель: %s", getattr(resp, "model", MODEL))
         return text or None
     except Exception:
-        log.exception("Gemini не ответил, публикую без переписывания")
+        log.exception("Нейросеть не ответила, публикую без переписывания")
         return None
 
 
@@ -164,7 +167,10 @@ def fetch_entries(feeds: list[str]) -> list:
 
 
 def main() -> None:
-    log.info("Переписывание через Gemini: %s", f"включено ({MODEL})" if llm else "выключено (нет GEMINI_API_KEY)")
+    log.info(
+        "Переписывание через OpenRouter: %s",
+        f"включено ({MODEL})" if llm else "выключено (нет OPENROUTER_API_KEY)",
+    )
     feeds = load_feeds()
     entries = fetch_entries(feeds)
     seen = load_seen()
