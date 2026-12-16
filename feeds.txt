@@ -10,4 +10,4 @@ https://rss.dw.com/rdf/rss-ru-top
 # https://www.kommersant.ru/RSS/news.xml
 
 # Технологии (на английском)
-https://www.theverge.com/rss/index.xml
+# https://www.theverge.com/rss/index.xml
