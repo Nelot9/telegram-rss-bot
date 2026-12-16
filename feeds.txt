@@ -5,7 +5,7 @@ https://feeds.bbci.co.uk/russian/rss.xml
 https://rss.dw.com/rdf/rss-ru-top
 
 # Можно включить, убрав # (много материалов, очередь будет расти быстро)
-# https://tass.ru/rss/v2.xml
+https://tass.ru/rss/v2.xml
 # https://ria.ru/export/rss2/archive/index.xml
 # https://www.kommersant.ru/RSS/news.xml
 
