@@ -1,6 +1,6 @@
-"""Telegram-бот для GitHub Actions: RSS -> DeepSeek переписывает в заданном стиле -> канал.
+"""Telegram-бот для GitHub Actions: RSS -> Gemini переписывает в заданном стиле -> канал.
 
-Если ключ DEEPSEEK_API_KEY не задан или DeepSeek не ответил, пост публикуется без переписывания
+Если ключ GEMINI_API_KEY не задан или Gemini не ответил, пост публикуется без переписывания
 (заголовок + краткое описание из ленты + ссылка).
 """
 import html
@@ -14,12 +14,12 @@ from pathlib import Path
 
 import feedparser
 import requests
-from openai import BadRequestError, OpenAI
+from openai import OpenAI
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]  # например @my_channel
-DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
-MODEL = os.getenv("MODEL", "deepseek-flash")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+MODEL = os.getenv("MODEL", "gemini-3.5-flash-lite")
 MAX_POSTS_PER_RUN = int(os.getenv("MAX_POSTS_PER_RUN", "3"))
 DESCRIPTION_LIMIT = int(os.getenv("DESCRIPTION_LIMIT", "400"))
 SEEN_FILE = Path("seen.json")
@@ -32,9 +32,15 @@ DEFAULT_STYLE = "Нейтральный стиль новостного аген
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("rss-bot")
 
+# Gemini через OpenAI-совместимый интерфейс
 llm = (
-    OpenAI(api_key=DEEPSEEK_API_KEY, base_url="https://api.deepseek.com", timeout=90, max_retries=1)
-    if DEEPSEEK_API_KEY
+    OpenAI(
+        api_key=GEMINI_API_KEY,
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        timeout=90,
+        max_retries=1,
+    )
+    if GEMINI_API_KEY
     else None
 )
 
@@ -90,26 +96,22 @@ def system_prompt() -> str:
 
 
 def rewrite(title: str, summary: str) -> str | None:
-    """Переписывает новость через DeepSeek. Возвращает None, если не получилось."""
+    """Переписывает новость через Gemini. Возвращает None, если не получилось."""
     if llm is None:
         return None
-    messages = [
-        {"role": "system", "content": system_prompt()},
-        {"role": "user", "content": f"Заголовок: {title}\n\nТекст: {summary[:4000]}"},
-    ]
     try:
-        try:
-            # для простой задачи режим рассуждений не нужен: быстрее и дешевле
-            resp = llm.chat.completions.create(
-                model=MODEL, messages=messages, max_tokens=700,
-                extra_body={"thinking": {"type": "disabled"}},
-            )
-        except BadRequestError:
-            resp = llm.chat.completions.create(model=MODEL, messages=messages, max_tokens=2000)
+        resp = llm.chat.completions.create(
+            model=MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt()},
+                {"role": "user", "content": f"Заголовок: {title}\n\nТекст: {summary[:4000]}"},
+            ],
+            max_tokens=2000,
+        )
         text = (resp.choices[0].message.content or "").strip()
         return text or None
     except Exception:
-        log.exception("DeepSeek не ответил, публикую без переписывания")
+        log.exception("Gemini не ответил, публикую без переписывания")
         return None
 
 
@@ -162,7 +164,7 @@ def fetch_entries(feeds: list[str]) -> list:
 
 
 def main() -> None:
-    log.info("Переписывание через DeepSeek: %s", "включено" if llm else "выключено (нет DEEPSEEK_API_KEY)")
+    log.info("Переписывание через Gemini: %s", f"включено ({MODEL})" if llm else "выключено (нет GEMINI_API_KEY)")
     feeds = load_feeds()
     entries = fetch_entries(feeds)
     seen = load_seen()
