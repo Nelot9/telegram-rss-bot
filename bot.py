@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -77,7 +78,9 @@ def publish(body: str) -> None:
         json={"chat_id": CHANNEL_ID, "text": body, "parse_mode": "HTML"},
         timeout=30,
     )
-    r.raise_for_status()
+    if not r.ok:
+        # показываем ответ Telegram, чтобы было понятно, в чём причина
+        raise RuntimeError(f"Telegram вернул {r.status_code}: {r.text}")
 
 
 def fetch_entries(feeds: list[str]) -> list:
@@ -87,6 +90,7 @@ def fetch_entries(feeds: list[str]) -> list:
         if feed.bozo and not feed.entries:
             log.warning("Не удалось прочитать ленту: %s", url)
             continue
+        log.info("Лента %s: записей %d", url, len(feed.entries))
         entries.extend(feed.entries)
     entries.sort(key=lambda e: e.get("published_parsed") or time.gmtime(0))
     return entries
@@ -104,26 +108,32 @@ def main() -> None:
         return
 
     seen_set = set(seen)
+    new_entries = [e for e in entries if entry_key(e) not in seen_set]
+    log.info("Новых записей: %d", len(new_entries))
+
     posted = 0
+    failed = False
     try:
-        for e in entries:
+        for e in new_entries:
             if posted >= MAX_POSTS_PER_RUN:
                 break
-            key = entry_key(e)
-            if key in seen_set:
-                continue
             try:
                 publish(build_post(e))
-                seen.append(key)
-                seen_set.add(key)
-                posted += 1
-                log.info("Опубликовано: %s", e.get("title"))
-                time.sleep(3)
             except Exception:
-                log.exception("Ошибка при обработке: %s", e.get("title"))
+                log.exception("Не удалось опубликовать: %s", e.get("title"))
+                failed = True
+                break  # дальше пробовать бессмысленно, порядок новостей сохраняем
+            key = entry_key(e)
+            seen.append(key)
+            seen_set.add(key)
+            posted += 1
+            log.info("Опубликовано: %s", e.get("title"))
+            time.sleep(3)
     finally:
         save_seen(seen)
     log.info("Готово, опубликовано: %d", posted)
+    if failed:
+        sys.exit(1)  # запуск станет красным, и это будет видно в Actions
 
 
 if __name__ == "__main__":
