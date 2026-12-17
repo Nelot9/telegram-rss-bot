@@ -1,8 +1,10 @@
 """Telegram-бот для GitHub Actions: RSS -> бесплатная нейросеть (OpenRouter) переписывает в заданном стиле -> канал.
 
-Модели из списка MODEL пробуются по очереди. Если ключ OPENROUTER_API_KEY не задан или ни одна
-модель не ответила (например, кончился суточный лимит), пост публикуется без переписывания:
-заголовок + краткое описание из ленты.
+Модели из списка MODEL пробуются по очереди. Если нейросеть не смогла переписать новость
+(например, исчерпан суточный лимит бесплатных запросов), публикация откладывается до следующего запуска:
+новость остаётся в очереди и выйдет позже в нужном стиле. Чтобы вместо этого публиковать простой пост
+(заголовок + описание из ленты), задайте DEFER_ON_FAILURE=0. Без ключа OPENROUTER_API_KEY бот
+всегда публикует простые посты.
 Ссылка на источник по умолчанию не добавляется (чтобы включить, задайте ADD_LINK=1).
 """
 import html
@@ -16,7 +18,7 @@ from pathlib import Path
 
 import feedparser
 import requests
-from openai import BadRequestError, OpenAI
+from openai import BadRequestError, OpenAI, RateLimitError
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]  # например @my_channel
@@ -31,6 +33,7 @@ MODELS = [
 MAX_POSTS_PER_RUN = int(os.getenv("MAX_POSTS_PER_RUN", "3"))
 DESCRIPTION_LIMIT = int(os.getenv("DESCRIPTION_LIMIT", "400"))
 ADD_LINK = os.getenv("ADD_LINK", "0") == "1"
+DEFER_ON_FAILURE = os.getenv("DEFER_ON_FAILURE", "1") == "1"
 SEEN_FILE = Path("seen.json")
 FEEDS_FILE = Path("feeds.txt")
 STYLE_FILE = Path("style.txt")
@@ -53,6 +56,14 @@ llm = (
     if OPENROUTER_API_KEY
     else None
 )
+
+
+class RewriteDeferred(Exception):
+    """Нейросеть не смогла переписать новость: публикацию нужно отложить до следующего запуска."""
+
+    def __init__(self, reason: str, is_limit: bool = False):
+        super().__init__(reason)
+        self.is_limit = is_limit
 
 
 def load_feeds() -> list[str]:
@@ -120,7 +131,11 @@ def _ask(model: str, messages: list):
 
 
 def rewrite(title: str, summary: str) -> str | None:
-    """Переписывает новость через нейросеть. Возвращает None, если не получилось."""
+    """Переписывает новость через нейросеть.
+
+    Возвращает None, если нейросеть не подключена (режим простых постов).
+    Бросает RewriteDeferred, если нейросеть подключена, но переписать не удалось.
+    """
     if llm is None:
         return None
     messages = [
@@ -135,10 +150,14 @@ def rewrite(title: str, summary: str) -> str | None:
                 log.info("Ответила модель: %s", getattr(resp, "model", model))
                 return text
             log.warning("Модель %s вернула пустой ответ", model)
+        except RateLimitError as e:
+            log.warning("Модель %s: превышен лимит запросов: %s", model, e)
+            if "per-day" in str(e):
+                # суточный лимит общий для всех бесплатных моделей, остальные пробовать бессмысленно
+                raise RewriteDeferred("исчерпан суточный лимит бесплатных запросов", is_limit=True)
         except Exception as e:
             log.warning("Модель %s не ответила: %s", model, e)
-    log.error("Ни одна модель не ответила, публикую без переписывания")
-    return None
+    raise RewriteDeferred("ни одна модель не ответила")
 
 
 def to_html(text: str) -> str:
@@ -153,7 +172,13 @@ def build_post(entry) -> str:
     title = clean(entry.get("title", ""))
     raw = clean(entry.get("summary") or entry.get("description") or "")
 
-    rewritten = rewrite(title, raw)
+    try:
+        rewritten = rewrite(title, raw)
+    except RewriteDeferred:
+        if DEFER_ON_FAILURE:
+            raise
+        rewritten = None
+
     if rewritten:
         head, _, rest = rewritten.partition("\n")
         head = head.replace("**", "").strip(" #*")
@@ -224,12 +249,18 @@ def main() -> None:
 
     posted = 0
     failed = False
+    deferred = False
     try:
         for e in new_entries:
             if posted >= MAX_POSTS_PER_RUN:
                 break
             try:
                 publish(build_post(e))
+            except RewriteDeferred as d:
+                log.warning("Откладываю публикацию до следующего запуска: %s", d)
+                deferred = True
+                failed = failed or not d.is_limit  # лимит — ожидаемая ситуация, остальное считаем ошибкой
+                break  # порядок новостей сохраняем, остальные тоже подождут
             except Exception:
                 log.exception("Не удалось опубликовать: %s", e.get("title"))
                 failed = True
@@ -242,7 +273,8 @@ def main() -> None:
             time.sleep(3)
     finally:
         save_seen(seen)
-    log.info("Готово, опубликовано: %d", posted)
+    waiting = len(new_entries) - posted
+    log.info("Готово, опубликовано: %d%s", posted, f", ждут в очереди: {waiting}" if deferred else "")
     if failed:
         sys.exit(1)  # запуск станет красным, и это будет видно в Actions
 
