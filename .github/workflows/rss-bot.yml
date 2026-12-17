@@ -2,7 +2,7 @@ name: RSS bot
 
 on:
   schedule:
-    - cron: "11,41 * * * *"   # каждые 30 минут, со сдвигом от начала часа (меньше задержек)
+    - cron: "41 * * * *"      # резервный запуск раз в час (основной запуск делает cron-job.org)
   workflow_dispatch:          # ручной запуск кнопкой
 
 permissions:
@@ -31,6 +31,7 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MAX_POSTS_PER_RUN: "2"   # не больше 2 постов за запуск: 24 запуска в сутки = до 48 постов
 
       - name: Save state
         if: always()
